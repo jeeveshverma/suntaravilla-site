@@ -1,0 +1,51 @@
+# Publishes suntaravilla.com: copies the public pages from the booking system every 10 minutes and
+# puts them on GitHub Pages when anything has changed.
+name: Publish suntaravilla.com
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+  actions: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Copy the pages
+        run: node snapshot.mjs
+      - name: Has anything changed?
+        id: diff
+        run: |
+          new=$(cd site && find . -type f | sort | xargs sha256sum | sha256sum | cut -c1-32)
+          old=$(curl -fsSL --max-time 30 "https://suntaravilla.com/snapshot.txt" || true)
+          echo "$new" > site/snapshot.txt
+          echo "new=$new old=$old"
+          if [ "$new" = "$old" ] && [ "${{ github.event_name }}" = "schedule" ]; then echo "changed=no" >> "$GITHUB_OUTPUT"; else echo "changed=yes" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.diff.outputs.changed == 'yes'
+        with:
+          path: site
+      - uses: actions/deploy-pages@v4
+        if: steps.diff.outputs.changed == 'yes'
+        id: deploy
+      # GitHub switches a timed workflow off after 60 days without a commit; this keeps it on.
+      - name: Keep the timer on
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/publish.yml/enable"
